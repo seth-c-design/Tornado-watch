@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>StormWatch • Mobile</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <style>
+        body { font-family: system-ui, -apple-system, sans-serif; }
+        #map { height: 55vh; min-height: 320px; border-radius: 16px; }
+        .chip { transition: all 0.1s; }
+        .chip:active { transform: scale(0.95); }
+        .video-container { box-shadow: 0 -4px 12px rgba(0,0,0,0.3); }
+    </style>
+</head>
+<body class="bg-gray-950 text-gray-200">
+    <div class="max-w-lg mx-auto"> <!-- Mobile width constraint -->
+
+        <!-- Sticky Header -->
+        <div class="sticky top-0 z-50 bg-gray-950/95 backdrop-blur border-b border-gray-800 px-4 py-3 flex items-center justify-between">
+            <div>
+                <h1 class="text-xl font-bold">StormWatch</h1>
+                <p class="text-[10px] text-gray-500">Mobile • NWS + Live Chaser Context</p>
+            </div>
+            <div class="flex items-center gap-2">
+                <button onclick="loadAlerts()" class="px-3 py-1.5 bg-emerald-600 active:bg-emerald-700 text-xs rounded-full font-medium">Refresh</button>
+                <div id="last-updated" class="text-[10px] text-gray-500"></div>
+            </div>
+        </div>
+
+        <!-- Strong Mobile Disclaimer -->
+        <div class="mx-4 mt-3 p-3 bg-red-950/70 border border-red-900 rounded-2xl text-xs">
+            <strong>Supplemental only.</strong> Prioritize official NWS + local alerts. This combines map data with chaser audio for faster context.
+        </div>
+
+        <!-- Map -->
+        <div class="px-4 pt-3">
+            <div class="flex justify-between items-baseline mb-1.5">
+                <div class="font-semibold text-sm">Live Alert Map</div>
+                <a href="https://arcg.is/1X5Cvf3" target="_blank" class="text-blue-400 text-xs">Original ArcGIS →</a>
+            </div>
+            <div id="map" class="w-full border border-gray-700"></div>
+            <p class="text-[10px] text-gray-500 mt-1">Red = Tornado Warning. Tap chips below or use voice log while listening.</p>
+        </div>
+
+        <!-- Relevant Areas + Voice Log (the key new feature) -->
+        <div class="px-4 mt-4">
+            <div class="flex items-center justify-between mb-2">
+                <div class="font-semibold text-sm">Areas in Current Alerts</div>
+                <button onclick="startVoiceLog()" 
+                        class="flex items-center gap-1.5 px-3 py-1 bg-orange-600 active:bg-orange-700 text-xs rounded-full font-medium">
+                    <span>🎤 Log Mention</span>
+                </button>
+            </div>
+            
+            <!-- Chips -->
+            <div id="town-chips" class="flex gap-2 overflow-x-auto pb-2 scrollbar-hide">
+                <!-- Populated dynamically -->
+            </div>
+            
+            <div id="logged-mentions" class="mt-2 text-xs text-gray-400 hidden">
+                <span class="font-medium">Logged mentions:</span> <span id="mentions-list"></span>
+            </div>
+        </div>
+
+        <!-- Compact Video Player (docked) -->
+        <div class="mx-4 mt-4 video-container bg-gray-900 border border-gray-700 rounded-3xl overflow-hidden">
+            <div class="px-4 pt-3 pb-2 flex items-center justify-between bg-gray-950">
+                <div>
+                    <div class="flex items-center gap-2">
+                        <span class="text-sm font-semibold">Live Chaser Stream</span>
+                        <span class="px-1.5 py-px text-[9px] bg-red-600 rounded">LIVE</span>
+                    </div>
+                    <p class="text-[10px] text-gray-400">Max Velocity • Enable CC for text</p>
+                </div>
+                <a href="https://www.youtube.com/live/wAo7C3Zl0DI" target="_blank" 
+                   class="text-xs px-2 py-1 bg-gray-800 rounded">Open full →</a>
+            </div>
+            
+            <div class="p-2">
+                <iframe width="100%" height="160" 
+                        src="https://www.youtube.com/embed/wAo7C3Zl0DI" 
+                        title="Max Velocity Live" frameborder="0" 
+                        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" 
+                        allowfullscreen class="rounded-2xl"></iframe>
+            </div>
+            
+            <div class="px-4 pb-3 text-[10px] text-gray-400">
+                Keep this small player open while watching the map. When he mentions a town, tap <strong>🎤 Log Mention</strong> and speak it.
+            </div>
+        </div>
+
+        <!-- Quick Tips -->
+        <div class="px-4 mt-4 text-xs text-gray-400 space-y-1">
+            <div>• Tap any area chip → map zooms &amp; highlights it.</div>
+            <div>• Use voice log while the stream plays (speak the town name you hear).</div>
+            <div>• Always cross-check with official sources and have a safety plan.</div>
+        </div>
+
+        <div class="h-8"></div> <!-- bottom padding -->
+    </div>
+
+    <script>
+        let map;
+        let alertsLayer;
+        let currentAlerts = [];
+        let loggedTowns = [];
+
+        function initMap() {
+            map = L.map('map', { zoomControl: true }).setView([39.1, -94.6], 6);
+            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                attribution: 'NWS data • OSM'
+            }).addTo(map);
+        }
+
+        function getColor(event) {
+            const e = (event || '').toLowerCase();
+            if (e.includes('tornado warning')) return '#ef4444';
+            if (e.includes('tornado watch')) return '#f97316';
+            if (e.includes('severe thunderstorm')) return '#eab308';
+            return '#64748b';
+        }
+
+        function extractTownsFromAlerts(features) {
+            const towns = new Set();
+            features.forEach(f => {
+                const desc = f.properties.areaDesc || '';
+                // Split on common separators and clean
+                desc.split(/[,;]/).forEach(part => {
+                    const clean = part.trim();
+                    if (clean.length > 3 && clean.length < 50) {
+                        towns.add(clean);
+                    }
+                });
+            });
+            return Array.from(towns).slice(0, 25); // limit for mobile
+        }
+
+        function renderTownChips(towns, features) {
+            const container = document.getElementById('town-chips');
+            container.innerHTML = '';
+
+            if (towns.length === 0) {
+                container.innerHTML = '<div class="text-xs text-gray-500 px-2">No specific areas listed in current alerts.</div>';
+                return;
+            }
+
+            towns.forEach(town => {
+                const chip = document.createElement('div');
+                chip.className = `chip px-3 py-1.5 bg-gray-800 active:bg-gray-700 border border-gray-600 rounded-2xl text-xs whitespace-nowrap cursor-pointer`;
+                chip.textContent = town;
+
+                chip.onclick = () => {
+                    // Find matching alert and zoom
+                    const matching = features.find(f => 
+                        (f.properties.areaDesc || '').toLowerCase().includes(town.toLowerCase())
+                    );
+                    if (matching && matching.geometry) {
+                        const coords = matching.geometry.coordinates;
+                        let center = [39.1, -94.6];
+                        if (coords && coords[0]) {
+                            // rough center from first ring
+                            const ring = coords[0][0] || coords[0];
+                            if (ring && ring.length > 0) {
+                                center = [ring[1] || 39.1, ring[0] || -94.6];
+                            }
+                        }
+                        map.flyTo(center, 8, {duration: 0.8});
+                        
+                        // open popup if possible
+                        if (alertsLayer) {
+                            alertsLayer.eachLayer(l => {
+                                if (l.feature && l.feature.properties.areaDesc && 
+                                    l.feature.properties.areaDesc.toLowerCase().includes(town.toLowerCase())) {
+                                    l.openPopup();
+                                }
+                            });
+                        }
+                    } else {
+                        // fallback zoom
+                        map.flyTo([39.1, -94.6], 7);
+                    }
+                };
+                container.appendChild(chip);
+            });
+        }
+
+        function startVoiceLog() {
+            const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+            if (!SpeechRec) {
+                alert("Voice logging works best in Chrome on Android. You can still tap the chips or type towns manually.");
+                return;
+            }
+
+            const recognition = new SpeechRec();
+            recognition.lang = 'en-US';
+            recognition.interimResults = false;
+            recognition.maxAlternatives = 3;
+
+            recognition.onresult = (event) => {
+                const transcript = event.results[0][0].transcript.trim();
+                console.log("Heard:", transcript);
+
+                // Try to match against current alert towns
+                let matched = false;
+                currentAlerts.forEach(f => {
+                    const desc = (f.properties.areaDesc || '').toLowerCase();
+                    if (desc.includes(transcript.toLowerCase())) {
+                        matched = true;
+                        // Zoom to it
+                        const coords = f.geometry.coordinates;
+                        let center = [39.1, -94.6];
+                        if (coords && coords[0] && coords[0][0]) {
+                            center = [coords[0][0][1], coords[0][0][0]];
+                        }
+                        map.flyTo(center, 8, {duration: 0.8});
+                        if (alertsLayer) {
+                            alertsLayer.eachLayer(l => {
+                                if (l.feature === f) l.openPopup();
+                            });
+                        }
+                    }
+                });
+
+                // Log it
+                loggedTowns.unshift(transcript);
+                if (loggedTowns.length > 6) loggedTowns.pop();
+                updateLoggedMentions();
+
+                if (!matched) {
+                    // Still log it even if no exact match
+                    alert(`Logged: "${transcript}". Tap chips or zoom manually on the map.`);
+                }
+            };
+
+            recognition.onerror = (e) => {
+                console.error(e);
+                alert("Voice recognition error. Try again or tap chips manually.");
+            };
+
+            recognition.start();
+            // Visual feedback
+            const originalText = event.currentTarget ? event.currentTarget.textContent : '';
+            // Simple toast
+            const toast = document.createElement('div');
+            toast.className = 'fixed bottom-20 left-1/2 -translate-x-1/2 bg-orange-600 text-white text-xs px-4 py-2 rounded-full';
+            toast.textContent = 'Listening... speak the town name';
+            document.body.appendChild(toast);
+            setTimeout(() => toast.remove(), 2500);
+        }
+
+        function updateLoggedMentions() {
+            const container = document.getElementById('logged-mentions');
+            const list = document.getElementById('mentions-list');
+            if (loggedTowns.length === 0) {
+                container.classList.add('hidden');
+                return;
+            }
+            container.classList.remove('hidden');
+            list.innerHTML = loggedTowns.map(t => `<span class="inline-block bg-gray-800 px-1.5 rounded mr-1">${t}</span>`).join('');
+        }
+
+        async function loadAlerts() {
+            try {
+                const res = await fetch('https://api.weather.gov/alerts/active');
+                const data = await res.json();
+                currentAlerts = data.features || [];
+
+                if (alertsLayer) map.removeLayer(alertsLayer);
+
+                const relevant = currentAlerts.filter(f => {
+                    const e = (f.properties.event || '').toLowerCase();
+                    return e.includes('tornado') || e.includes('severe thunderstorm') || e.includes('flash flood');
+                });
+
+                alertsLayer = L.geoJSON(relevant, {
+                    style: f => ({
+                        color: getColor(f.properties.event),
+                        weight: f.properties.event.includes('Warning') ? 3 : 2,
+                        fillOpacity: 0.2
+                    }),
+                    onEachFeature: (f, layer) => {
+                        const p = f.properties;
+                        layer.bindPopup(`<b>${p.event}</b><br>${p.areaDesc || ''}<br><small>${p.instruction || ''}</small>`);
+                    }
+                }).addTo(map);
+
+                // Extract and render chips
+                const towns = extractTownsFromAlerts(relevant);
+                renderTownChips(towns, relevant);
+
+                document.getElementById('last-updated').textContent = new Date().toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'});
+
+            } catch (e) {
+                console.error(e);
+                document.getElementById('town-chips').innerHTML = '<div class="text-red-400 text-xs">Could not load alerts. Pull to refresh or check connection.</div>';
+            }
+        }
+
+        function initializeApp() {
+            initMap();
+            loadAlerts();
+            
+            // Auto refresh every 5 min
+            setInterval(loadAlerts, 5 * 60 * 1000);
+
+            // Keyboard hint for desktop testing (optional)
+            console.log('%c[Mobile StormWatch] Ready. Best on Chrome Android.', 'color:#666');
+        }
+
+        window.onload = initializeApp;
+    </script>
+</body>
+</html>
